@@ -354,7 +354,7 @@ def wire(d, t, anim, delay):
 
 
 def uart_scene(x, y, w, h, t, anim):
-    """riscv-os-kernel: its serial shell. Strings are the ones printed by src/shell.c."""
+    """riscv-os-kernel: its serial shell. Strings come from src/shell.c, minus the usage suffixes."""
     screen = "#07110d"
     size, lh, prompt = 11.5, 16, "opi-rv2> "
     cw = size * 0.6
