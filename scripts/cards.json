@@ -30,16 +30,19 @@
   ],
   "projects": [
     {
+      "repo": "riscv-os-kernel",
+      "scene": "uart",
+      "desc": "RISC-V 64-bit kernel with Sv39 paging, copy-on-write fork, signals and a VFS; boots on OrangePi RV2 and QEMU"
+    },
+    {
       "repo": "MyMicroOcpp",
+      "scene": "ocpp",
       "desc": "OCPP 1.6 charge point on ESP32, talking to a SteVe central system over WebSocket"
     },
     {
       "repo": "esp32-iot-weight-scale",
+      "scene": "scale",
       "desc": "Wi-Fi beehive scale: ESP32 with dual HX711, web dashboard and MQTT"
-    },
-    {
-      "repo": "riscv-os-kernel",
-      "desc": "RISC-V 64-bit kernel with Sv39 paging, copy-on-write fork, signals and a VFS; boots on OrangePi RV2 and QEMU"
     }
   ],
   "skills": [

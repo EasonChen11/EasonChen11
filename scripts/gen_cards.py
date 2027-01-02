@@ -6,8 +6,11 @@ Reads scripts/cards.json, writes assets/<card>-{dark,light}.svg
 
 Every card follows one template: PCB board + silkscreen refdes + one IC whose
 body carries the content + copper traces from its pins to vias.
-SVG widths equal their rendered width in the README (830 / 415 / 277 px),
+SVG widths equal their rendered width in the README (830 / 415 px),
 so font sizes are real pixels.
+
+Project cards carry an animated scene (CSS keyframes). Without animation
+(reduced motion, static renderers) every scene shows its finished state.
 """
 import base64
 import json
@@ -23,7 +26,7 @@ CFG = json.loads((ROOT / "scripts" / "cards.json").read_text(encoding="utf-8"))
 OUT = ROOT / "assets"
 SANS = "'Segoe UI', Ubuntu, 'Helvetica Neue', Arial, sans-serif"
 MONO = "'SFMono-Regular', Consolas, 'Liberation Mono', monospace"
-FULL, HALF, THIRD = 830, 415, 277
+FULL, HALF = 830, 415
 INSET = 5  # transparent margin: images sit edge to edge, boards keep a 10px gap
 
 THEMES = {
@@ -58,13 +61,15 @@ def fetch(token):
     repos = [p["repo"] for p in CFG["projects"] if not p.get("dnp")]
     aliases = "\n".join(
         f'r{i}: repository(owner: "{login}", name: "{r}") '
-        "{ name description stargazerCount primaryLanguage { name color } }"
+        "{ name description stargazerCount pushedAt "
+        "languages(first: 3, orderBy: {field: SIZE, direction: DESC}) "
+        "{ totalSize edges { size node { name color } } } }"
         for i, r in enumerate(repos))
     data = gql(token, f"""{{
       user(login: "{login}") {{
         login avatarUrl(size: 240)
         followers {{ totalCount }}
-        repositories(ownerAffiliations: OWNER, isFork: false, first: 100) {{
+        repositories(ownerAffiliations: OWNER, isFork: false, privacy: PUBLIC, first: 100) {{
           totalCount nodes {{ stargazerCount }}
         }}
         contributionsCollection {{
@@ -297,26 +302,203 @@ def activity_card(d, t):
                  "ACTIVITY", (x, y, cw, ch), content, lr=4, extra_defs=defs)
 
 
+# ---------- project scenes ----------
+
+LOOP = 16  # seconds; everything is drawn by about half-way, then holds
+
+
+class Anim:
+    """CSS keyframes for one card. Times are seconds within LOOP."""
+
+    def __init__(self):
+        self.rules = []
+
+    def add(self, frames, timing="linear", extra=""):
+        name = f"a{len(self.rules)}"
+        body = "".join(f"{100 * sec / LOOP:.2f}%{{{css}}}" for sec, css in frames)
+        self.rules.append(f"@keyframes {name}{{{body}}}"
+                          f".{name}{{animation:{name} {LOOP}s {timing} infinite;{extra}}}")
+        return name
+
+    def appear(self, sec):
+        return self.add([(0, "opacity:0"), (sec, "opacity:0"), (sec + 0.25, "opacity:1"),
+                         (LOOP - 0.5, "opacity:1"), (LOOP, "opacity:0")])
+
+    def style(self):
+        return ("<style>" + "".join(self.rules)
+                + "@media (prefers-reduced-motion:reduce){*{animation:none!important}}</style>")
+
+
+def mono(x, y, s, size, fill, anchor="start", weight="400"):
+    """Monospace line with a pinned width, so covers line up on every platform."""
+    return (f'<text x="{x:.1f}" y="{y:.1f}" font-family="{MONO}" font-size="{size}" font-weight="{weight}" '
+            f'fill="{fill}" text-anchor="{anchor}" textLength="{len(s) * size * 0.6:.1f}" '
+            f'lengthAdjust="spacingAndGlyphs" xml:space="preserve">{escape(s)}</text>')
+
+
+def node(x, y, w, h, label, t, sub=""):
+    return (f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" fill="#123d2d" '
+            f'stroke="{t["copper"]}" stroke-width="1.5"/>'
+            + mono(x + w / 2, y + h / 2 + (0 if sub else 4), label, 11.5, "#e6efe9", "middle", "700")
+            + (mono(x + w / 2, y + h / 2 + 14, sub, 10, "#9fc4b0", "middle") if sub else ""))
+
+
+def wire(d, t, anim, delay):
+    """Copper wire with a pulse travelling along it (pathLength normalised to 100)."""
+    name = anim.add([(0, "stroke-dashoffset:10;opacity:1"), (delay, "stroke-dashoffset:10;opacity:1"),
+                     (delay + 1.6, "stroke-dashoffset:-100;opacity:1"),
+                     (delay + 1.61, "stroke-dashoffset:-100;opacity:0"), (LOOP, "stroke-dashoffset:-100;opacity:0")])
+    return (f'<path d="{d}" fill="none" stroke="{t["copper"]}" stroke-opacity="0.65" stroke-width="2"/>'
+            f'<path class="{name}" d="{d}" pathLength="100" fill="none" stroke="{t["pulse"]}" stroke-width="3" '
+            f'stroke-linecap="round" stroke-dasharray="10 200" opacity="0"/>')
+
+
+def uart_scene(x, y, w, h, t, anim):
+    """riscv-os-kernel: its serial shell. Strings come from src/shell.c, minus the usage suffixes."""
+    screen = "#07110d"
+    size, lh, prompt = 11.5, 16, "opi-rv2> "
+    cw = size * 0.6
+    helps = ["Available commands:",
+             "  help       - show all commands.",
+             "  hello      - print Hello, World.",
+             "  info       - print system info.",
+             "  ls         - list /ramfs files.",
+             "  cat        - print file content.",
+             "  exec       - execute user program.",
+             "  setTimeout - schedule a message."]
+    lines = [("cmd", "help", 0.8)] + [("out", s_, 2.0 + i * 0.18) for i, s_ in enumerate(helps)]
+    lines += [("cmd", "hello", 4.6), ("out", "Hello, World.", 5.8), ("cmd", "", 6.3)]
+    out = [f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" fill="{screen}" '
+           f'stroke="{t["copper"]}" stroke-opacity="0.5"/>']
+    tx = x + 14
+    for i, (kind, s_, sec) in enumerate(lines):
+        ly = y + 22 + i * lh
+        if kind == "out":
+            out.append(f'<g class="{anim.appear(sec)}">{mono(tx, ly, s_, size, "#c9d8d0")}</g>')
+            continue
+        cmd_x = tx + len(prompt) * cw
+        row = mono(tx, ly, prompt.strip(), size, "#5fd38c")
+        if s_:
+            row += mono(cmd_x, ly, s_, size, "#ffffff", weight="700")
+            done = sec + 0.15 * len(s_)
+            cover = anim.add([(0, "opacity:1;transform:scaleX(1)"), (sec, "opacity:1;transform:scaleX(1)"),
+                              (done, "opacity:1;transform:scaleX(0)"), (LOOP, "opacity:1;transform:scaleX(0)")],
+                             f"steps({len(s_)},end)", "transform-box:fill-box;transform-origin:100% 50%")
+            row += (f'<rect class="{cover}" x="{cmd_x - 1:.1f}" y="{ly - 12}" width="{len(s_) * cw + 2:.1f}" '
+                    f'height="16" fill="{screen}" opacity="0"/>')
+        else:  # waiting prompt with a blinking cursor
+            row += (f'<rect class="cursor" x="{cmd_x:.1f}" y="{ly - 10}" width="{cw:.1f}" height="13" '
+                    f'fill="#5fd38c"/>')
+        first = i == 0
+        out.append(row if first else f'<g class="{anim.appear(sec - 0.4)}">{row}</g>')
+    anim.rules.append(".cursor{animation:blink 1s steps(1) infinite}@keyframes blink{50%{opacity:0}}")
+    return "".join(out)
+
+
+def scale_scene(x, y, w, h, t, anim):
+    """esp32-iot-weight-scale: two load cells into the ESP32, out to OLED, web and MQTT."""
+    out = []
+    ex, ey = x + 130, y + 34
+    for k, (label, ny) in enumerate((("HX711 #1", y + 8), ("HX711 #2", y + 84))):
+        out.append(wire(f"M{x + 86} {ny + 18}H{x + 108}V{ey + 14 + k * 30}H{ex}", t, anim, 0.5 + k * 0.4))
+        out.append(node(x, ny, 86, 36, label, t))
+    ox = x + w - 112
+    for k, ny in enumerate((y + 2, y + 50, y + 92)):
+        out.append(wire(f"M{ex + 68} {ey + 29}H{ox - 18}V{ny + 18}H{ox}", t, anim, 2.3 + k * 0.4))
+    out.append(node(ex, ey, 68, 58, "ESP32", t))
+    out.append(f'<rect x="{ox}" y="{y}" width="112" height="40" rx="4" fill="#05080c" stroke="{t["pin"]}"/>')
+    out.append(mono(ox + 8, y + 14, "OLED", 9, "#6f8496"))
+    views = ["Total", "Sensor 1", "Sensor 2"]  # the OLED auto-cycles these
+    step = LOOP / 6
+    for k, label in enumerate(views):
+        frames = [(0, f"opacity:{int(k == 0)}")]
+        frames += [(j * step, f"opacity:{int(j % 3 == k)}") for j in range(1, 6)]
+        name = anim.add(frames + [(LOOP, f"opacity:{int(k == 0)}")], "steps(1,end)")
+        out.append(f'<g class="{name}" opacity="{int(k == 0)}">'
+                   f'{mono(ox + 56, y + 31, label, 13, "#7fd4ff", "middle", "700")}</g>')
+    out.append(node(ox, y + 50, 112, 34, "Web dashboard", t))
+    out.append(node(ox, y + 94, 112, 34, "MQTT", t))
+    return "".join(out)
+
+
+def ocpp_scene(x, y, w, h, t, anim):
+    """MyMicroOcpp: transaction messages (names from src/main.cpp) between ESP32 and SteVe."""
+    left, right = x + 40, x + w - 40
+    out = [node(x, y, 80, 30, "ESP32", t), node(x + w - 80, y, 80, 30, "SteVe", t),
+           mono(x + w / 2, y + 19, "WebSocket", 11, t["muted"], "middle")]
+    for lx in (left, right):
+        out.append(f'<line x1="{lx}" y1="{y + 30}" x2="{lx}" y2="{y + h}" stroke="{t["copper"]}" '
+                   f'stroke-opacity="0.55" stroke-width="2" stroke-dasharray="4 4"/>')
+    msgs = [("StartTransaction", True), ("RemoteStopTransaction", False), ("StopTransaction", True)]
+    for k, (label, to_right) in enumerate(msgs):
+        my = y + 60 + k * 32
+        a, b = (left, right) if to_right else (right, left)
+        back = -8 if to_right else 8
+        sec = 0.8 + k * 1.9
+        draw = anim.add([(0, "stroke-dashoffset:100"), (sec, "stroke-dashoffset:100"),
+                         (sec + 1.1, "stroke-dashoffset:0"), (LOOP - 0.5, "stroke-dashoffset:0"),
+                         (LOOP, "stroke-dashoffset:100")])
+        out.append(f'<path class="{draw}" d="M{a} {my}H{b}" pathLength="100" stroke-dasharray="100 100" '
+                   f'stroke="{t["pulse"]}" stroke-width="2"/>')
+        out.append(f'<g class="{anim.appear(sec + 1.0)}"><path d="M{b} {my}l{back} -5v10z" fill="{t["pulse"]}"/></g>')
+        out.append(f'<g class="{anim.appear(sec)}">{mono(x + w / 2, my - 7, label, 11.5, t["text"], "middle")}</g>')
+    return "".join(out)
+
+
+SCENES = {"uart": uart_scene, "scale": scale_scene, "ocpp": ocpp_scene}
+
+
+def lang_bar(x, y, w, r, t):
+    """Language share by bytes, top three, with a legend below."""
+    total = r["languages"]["totalSize"] or 1
+    out, bx, lx = [], x, x
+    for e in r["languages"]["edges"]:
+        name, color = e["node"]["name"], e["node"]["color"] or t["muted"]
+        share = e["size"] / total
+        out.append(f'<rect x="{bx:.1f}" y="{y}" width="{max(share * w - 2, 1):.1f}" height="6" rx="2" fill="{color}"/>')
+        bx += share * w
+        label = f"{name} {100 * share:.0f}%"
+        out.append(f'<circle cx="{lx + 4:.1f}" cy="{y + 18}" r="4" fill="{color}"/>'
+                   + text(lx + 12, y + 22, label, 11.5, t["text"]))
+        lx += 24 + 6.6 * len(label)
+    return "".join(out)
+
+
+def repo_meta(x, y, r, t):
+    return text(x, y, f"★ {r['stargazerCount']} · pushed {r['pushedAt'][:10]}", 11.5, t["muted"], anchor="end")
+
+
 def repo_card(i, proj, d, t):
-    w, h = THIRD, 250
-    x, y, cw, ch = 22, 42, w - 44, 166
+    wide = i == 0  # the first project is the featured one
+    w, h = (FULL, 300) if wide else (HALF, 340)
+    x, y, cw, ch = 22, 42, w - 44, h - 70
     if proj.get("dnp"):
-        content = (text(x + cw / 2, y + 78, proj["name"], 16, t["silk"], weight="700", anchor="middle", opacity=0.8)
-                   + text(x + cw / 2, y + 100, "COMING SOON", 11, t["silk"], MONO, anchor="middle",
+        content = (text(x + cw / 2, y + ch / 2, proj["name"], 16, t["silk"], weight="700", anchor="middle", opacity=0.8)
+                   + text(x + cw / 2, y + ch / 2 + 22, "COMING SOON", 11, t["silk"], MONO, anchor="middle",
                           spacing=2, opacity=0.6))
         return board(w, h, t, f"{proj['name']} (coming soon)", None, (x, y, cw, ch), content,
                      tb=6, dashed=True)
 
     r = d["repos"][proj["repo"]]
     desc = proj.get("desc") or r["description"] or ""
-    lang = r["primaryLanguage"] or {"name": "", "color": None}
-    lines = textwrap.wrap(desc, 32)[:4]
-    content = (text(x + 16, y + 34, r["name"], 15.5, t["text"], weight="700")
-               + "".join(text(x + 16, y + 60 + j * 17, s, 12.5, t["muted"]) for j, s in enumerate(lines))
-               + f'<circle cx="{x + 21}" cy="{y + ch - 19}" r="5" fill="{lang["color"] or t["muted"]}"/>'
-               + text(x + 32, y + ch - 15, lang["name"], 12.5, t["text"])
-               + text(x + cw - 16, y + ch - 15, "★ " + str(r["stargazerCount"]), 12.5, t["text"], anchor="end"))
-    return board(w, h, t, f"{r['name']}: {desc}", None, (x, y, cw, ch), content, tb=6)
+    anim = Anim()
+    scene = SCENES[proj["scene"]]
+    if wide:
+        lines = textwrap.wrap(desc, 38)[:5]
+        content = (text(x + 20, y + 42, r["name"], 21, t["text"], weight="700")
+                   + "".join(text(x + 20, y + 72 + j * 19, s_, 13.5, t["muted"]) for j, s_ in enumerate(lines))
+                   + lang_bar(x + 20, y + ch - 62, 270, r, t)
+                   + repo_meta(x + 290, y + ch - 12, r, t)
+                   + scene(x + 312, y + 12, cw - 324, ch - 24, t, anim))
+    else:
+        lines = textwrap.wrap(desc, 52)[:3]
+        content = (text(x + 16, y + 32, r["name"], 16, t["text"], weight="700")
+                   + "".join(text(x + 16, y + 54 + j * 17, s_, 12.5, t["muted"]) for j, s_ in enumerate(lines))
+                   + scene(x + 16, y + 96, cw - 32, 128, t, anim)
+                   + lang_bar(x + 16, y + ch - 36, cw - 32, r, t)
+                   + repo_meta(x + cw - 16, y + 32, r, t))
+    return board(w, h, t, f"{r['name']}: {desc}", None, (x, y, cw, ch), content, tb=12 if wide else 6,
+                 extra_defs=anim.style())
 
 
 def pills(items, x0, y0, max_x, t):
